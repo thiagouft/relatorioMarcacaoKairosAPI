@@ -50,11 +50,19 @@ Session = sessionmaker(bind=engine)
 def get_db_session():
     return Session()
 
+def _normalize_group_name(name):
+    import unicodedata
+    if not name:
+        return ""
+    s = unicodedata.normalize('NFKD', str(name)).encode('ASCII', 'ignore').decode('ASCII')
+    return " ".join(s.upper().split())
+
 def get_clock_groups(for_records=False):
     """
     Retorna o mapeamento dinâmico de grupos e seus respectivos IDs de relógios.
     Se for_records=True (para consultas de marcações/locais de ponto em app.py),
-    preserva a particularidade histórica do grupo 'PI SAO FELIX' contendo também [35, 36].
+    garante a equivalência entre RelogioNumero (33, 34) e RelogioID de marcações (35, 36)
+    referentes aos relógios 0171 e 0172 (PI SAO FELIX).
     """
     db = get_db_session()
     try:
@@ -79,10 +87,32 @@ def get_clock_groups(for_records=False):
     finally:
         db.close()
 
-    if for_records and "PI SAO FELIX" in grupos:
-        # Particularidade de PI SAO FELIX no backend para apuração de marcações/locais de ponto
-        extra_ids = [35, 36]
-        grupos["PI SAO FELIX"] = sorted(list(set(grupos["PI SAO FELIX"] + extra_ids)))
+    if for_records:
+        # Particularidade Kairos para PI SAO FELIX:
+        # No SearchClocks / Mapeamento, os relógios 0171 e 0172 possuem RelogioNumero 33 e 34,
+        # porém na API de marcações (GetAppointmentsV2) eles retornam RelogioID 35 e 36.
+        has_pi_sao_felix_clocks = False
+        for g_nome, ids in list(grupos.items()):
+            norm_nome = _normalize_group_name(g_nome)
+            id_set = set(ids)
+            if 33 in id_set or 35 in id_set:
+                id_set.update([33, 35])
+                has_pi_sao_felix_clocks = True
+            if 34 in id_set or 36 in id_set:
+                id_set.update([34, 36])
+                has_pi_sao_felix_clocks = True
+            if norm_nome in ("PI SAO FELIX", "P.I SAO FELIX", "PI-SAO FELIX"):
+                id_set.update([33, 34, 35, 36])
+                has_pi_sao_felix_clocks = True
+            grupos[g_nome] = sorted(list(id_set))
+
+        if not has_pi_sao_felix_clocks:
+            grupos["PI SAO FELIX"] = [33, 34, 35, 36]
+    else:
+        # Para envio de comandos (ScheduleCommands), garante sempre os números reais (33 e 34)
+        for g_nome, ids in list(grupos.items()):
+            mapped = [33 if cid == 35 else 34 if cid == 36 else cid for cid in ids]
+            grupos[g_nome] = list(dict.fromkeys(mapped))
 
     return grupos
 
@@ -1397,6 +1427,7 @@ def api_intersticio():
                 employee_punches[p.chapa].append(r)
 
         processed_data = []
+        clock_groups = get_clock_groups(for_records=True)
         
         # Now, for each employee, check their latest punch
         for db_chapa, punches in employee_punches.items():
@@ -1427,7 +1458,11 @@ def api_intersticio():
                         
             if exceeded:
                 relogio_id = last_punch.get('RelogioID')
-                local = get_location_by_clock_id(relogio_id)
+                local = get_location_by_clock_id(
+                    relogio_id,
+                    clock_groups=clock_groups,
+                    numero_serie_rep=last_punch.get('NumeroSerieRep')
+                )
                 
                 processed_data.append({
                     "Matricula": p.chapa,
@@ -1626,16 +1661,17 @@ def api_intersticio_desbloquear():
             
             if not grupos_associados:
                 # Caso a matrícula não pertença a nenhum grupo, agrupa pelos relógios específicos dela
-                key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), None, tuple(sorted(clock_ids)))
+                real_clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_ids}))
+                key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), None, tuple(real_clock_ids))
                 if key not in agrupamentos:
                     agrupamentos[key] = []
                 if int(matricula) not in agrupamentos[key]:
                     agrupamentos[key].append(int(matricula))
             else:
                 for grupo_nome in grupos_associados:
-                    # Agrupa pelo local de ponto, contendo todos os relógios do grupo
-                    grupo_clock_ids = clock_groups[grupo_nome]
-                    key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), grupo_nome, tuple(sorted(grupo_clock_ids)))
+                    # Agrupa pelo local de ponto, contendo os números reais de relógio do grupo (33, 34)
+                    grupo_clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups[grupo_nome]}))
+                    key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), grupo_nome, tuple(grupo_clock_ids))
                     if key not in agrupamentos:
                         agrupamentos[key] = []
                     if int(matricula) not in agrupamentos[key]:
@@ -1754,17 +1790,42 @@ def fetch_all_employees_map():
         
     return employees_map
 
-def get_location_by_clock_id(clock_id):
-    if clock_id is None:
+def get_location_by_clock_id(clock_id, clock_groups=None, numero_serie_rep=None):
+    equivalent_ids = set()
+    if clock_id is not None:
+        try:
+            cid = int(clock_id)
+            equivalent_ids.add(cid)
+            # Particularidade Kairos:
+            # RelogioID 35 (marcações) <-> RelogioNumero 33 (RELÓGIO 0171 - PI SAO FELIX)
+            # RelogioID 36 (marcações) <-> RelogioNumero 34 (RELÓGIO 0172 - PI SAO FELIX)
+            if cid in (33, 35):
+                equivalent_ids.update([33, 35])
+            elif cid in (34, 36):
+                equivalent_ids.update([34, 36])
+        except (ValueError, TypeError):
+            pass
+
+    if numero_serie_rep:
+        nsr = str(numero_serie_rep).strip()
+        if nsr.endswith('47008390000171'):
+            equivalent_ids.update([33, 35])
+        elif nsr.endswith('47008390000172'):
+            equivalent_ids.update([34, 36])
+
+    if not equivalent_ids:
         return ""
-    try:
-        cid = int(clock_id)
+
+    if clock_groups is None:
         clock_groups = get_clock_groups(for_records=True)
-        for location, ids in clock_groups.items():
-            if cid in ids:
-                return location
-    except (ValueError, TypeError):
-        pass
+
+    for location, ids in clock_groups.items():
+        if any(eq_id in ids for eq_id in equivalent_ids):
+            return location
+
+    if equivalent_ids.intersection({33, 34, 35, 36}):
+        return "PI SAO FELIX"
+
     return ""
 
 # --- Kairos API & Reports ---
@@ -1927,6 +1988,7 @@ def get_appointments():
 
         # Process records for display
         processed_data = []
+        clock_groups = get_clock_groups(for_records=True)
         for r in all_records:
             mat = r.get('Matricula')
             str_mat = str(mat)
@@ -1936,7 +1998,11 @@ def get_appointments():
             display_matricula = emp_data.get('Cracha', mat)
             
             relogio_id = r.get('RelogioID')
-            local = get_location_by_clock_id(relogio_id)
+            local = get_location_by_clock_id(
+                relogio_id,
+                clock_groups=clock_groups,
+                numero_serie_rep=r.get('NumeroSerieRep')
+            )
 
             # Apply location filter (múltiplos locais ou individual)
             if selected_locations is not None:
@@ -2139,6 +2205,7 @@ def exportar_csv_file():
                 
         # Process records for export
         processed_data = []
+        clock_groups = get_clock_groups(for_records=True)
         for r in all_records:
             mat = r.get('Matricula')
             str_mat = str(mat)
@@ -2148,7 +2215,11 @@ def exportar_csv_file():
             display_matricula = emp_data.get('Cracha', mat)
             
             relogio_id = r.get('RelogioID')
-            local = get_location_by_clock_id(relogio_id)
+            local = get_location_by_clock_id(
+                relogio_id,
+                clock_groups=clock_groups,
+                numero_serie_rep=r.get('NumeroSerieRep')
+            )
 
             # Apply location filter
             if selected_location and selected_location.strip() and selected_location != 'Todos':
@@ -2537,7 +2608,7 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                     agendamentos_criados = 0
                     for grupo, crachas in grupo_crachas.items():
                         if crachas:
-                            clock_ids = clock_groups.get(grupo, [])
+                            clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups.get(grupo, [])}))
                             if clock_ids:
                                 novo_agendamento = AgendamentoComando(
                                     usuario=f"Sistema (Recorrente Desbloqueio #{command.id})",
