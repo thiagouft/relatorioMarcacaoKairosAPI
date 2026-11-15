@@ -162,6 +162,68 @@
             color: var(--error-red);
         }
 
+        .group-card.inactive {
+            opacity: 0.78;
+            border-style: dashed;
+            border-color: #cbd5e1;
+            background: #f8fafc;
+        }
+
+        .group-card.inactive .group-card-header {
+            background: #f1f5f9;
+        }
+
+        .group-status-badge {
+            font-size: 0.72rem;
+            font-weight: 700;
+            padding: 2px 8px;
+            border-radius: 12px;
+            white-space: nowrap;
+        }
+
+        .group-status-active {
+            background: #dcfce7;
+            color: #166534;
+        }
+
+        .group-status-inactive {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+
+        .btn-toggle-ativo {
+            padding: 4px 10px;
+            font-size: 0.8rem;
+            min-height: 28px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-weight: 600;
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            color: #334155;
+            transition: all 0.15s;
+        }
+
+        .btn-toggle-ativo.deactivate {
+            border-color: #fca5a5;
+            color: #b91c1c;
+            background: #fef2f2;
+        }
+
+        .btn-toggle-ativo.deactivate:hover {
+            background: #fee2e2;
+        }
+
+        .btn-toggle-ativo.activate {
+            border-color: #86efac;
+            color: #15803d;
+            background: #f0fdf4;
+        }
+
+        .btn-toggle-ativo.activate:hover {
+            background: #dcfce7;
+        }
+
         .group-card-body {
             padding: 16px 18px;
             flex: 1;
@@ -578,8 +640,9 @@
             }
 
             estado.grupos.forEach(grupo => {
+                const isAtivo = grupo.ativo !== false;
                 const card = document.createElement('div');
-                card.className = 'group-card';
+                card.className = isAtivo ? 'group-card' : 'group-card inactive';
                 card.dataset.grupoId = grupo.id;
                 card.dataset.grupoNome = grupo.nome.toLowerCase();
 
@@ -597,11 +660,20 @@
                     `;
                 }).join('');
 
+                const statusBadgeHtml = isAtivo
+                    ? '<span class="group-status-badge group-status-active" title="Grupo ativo para envio de comandos">Ativo</span>'
+                    : '<span class="group-status-badge group-status-inactive" title="Grupo desativado temporariamente — não recebe comandos">Desativado</span>';
+
+                const toggleBtnHtml = isAtivo
+                    ? `<button type="button" class="btn-toggle-ativo deactivate" title="Desativar grupo temporariamente (bloqueia envios e oculta da tela de envio)" onclick="toggleAtivoGrupo(${grupo.id})">⏸️ Desativar</button>`
+                    : `<button type="button" class="btn-toggle-ativo activate" title="Reativar grupo para envio de comandos" onclick="toggleAtivoGrupo(${grupo.id})">▶️ Ativar</button>`;
+
                 card.innerHTML = `
                     <div class="group-card-header">
                         <div class="group-title-area">
                             <span class="group-name" title="${grupo.nome}">${grupo.nome}</span>
                             <span class="group-badge-count">${relogiosDoGrupo.length}</span>
+                            ${statusBadgeHtml}
                         </div>
                         <div class="group-actions">
                             <button type="button" class="btn-icon" title="Editar Grupo" onclick="abrirModalGrupo(${grupo.id})">✏️</button>
@@ -612,7 +684,8 @@
                         <div class="clocks-chip-list">
                             ${relogiosDoGrupo.length > 0 ? chipsHtml : '<div class="empty-group-msg">Nenhum relógio atribuído a este grupo.</div>'}
                         </div>
-                        <div style="margin-top: auto; padding-top: 10px; border-top: 1px dashed #f1f5f9; display: flex; justify-content: flex-end;">
+                        <div style="margin-top: auto; padding-top: 10px; border-top: 1px dashed #f1f5f9; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            ${toggleBtnHtml}
                             <button type="button" class="btn btn-secondary" style="padding: 4px 10px; font-size: 0.8rem; min-height: 28px;" onclick="abrirModalGrupo(${grupo.id})">
                                 ⚙️ Gerenciar Relógios
                             </button>
@@ -901,6 +974,24 @@
             } finally {
                 btnExcluir.disabled = false;
                 btnExcluir.innerHTML = 'Sim, Excluir';
+            }
+        }
+
+        // Ativa ou desativa temporariamente um grupo de relógios
+        async function toggleAtivoGrupo(grupoId) {
+            try {
+                const res = await fetch(`/api/mapeamento_relogios/grupo/toggle_ativo/${grupoId}`, {
+                    method: 'POST'
+                });
+                const data = await res.json();
+                if (!res.ok || !data.sucesso) {
+                    throw new Error(data.mensagem || 'Falha ao alterar status do grupo.');
+                }
+                window.showToast(data.mensagem || 'Status do grupo atualizado.', 'success');
+                await carregarDados();
+            } catch (err) {
+                console.error(err);
+                window.showToast('Erro: ' + err.message, 'error');
             }
         }
 

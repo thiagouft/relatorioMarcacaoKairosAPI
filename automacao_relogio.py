@@ -10,6 +10,48 @@ def get_previous_date():
     yesterday = datetime.datetime.now() - datetime.timedelta(days=1)
     return yesterday.strftime('%d/%m/%Y')
 
+def _get_disabled_web_clock_ids():
+    """
+    Consulta o banco para obter os IDs (já convertidos para URL web: 33->35, 34->36)
+    dos relógios pertencentes exclusivamente a grupos desativados (ativo=False).
+    """
+    try:
+        import json
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from config import Config
+        from db_setup import RelogioGrupo
+
+        engine = create_engine(Config.SQLALCHEMY_DATABASE_URI)
+        SessionLocal = sessionmaker(bind=engine)
+        db = SessionLocal()
+        try:
+            grupos = db.query(RelogioGrupo).all()
+            if not grupos:
+                return set()
+            active_ids = set()
+            inactive_ids = set()
+            for g in grupos:
+                try:
+                    ids = json.loads(g.relogios)
+                    if not isinstance(ids, list):
+                        ids = []
+                except Exception:
+                    ids = []
+                mapped = {35 if int(x) == 33 else 36 if int(x) == 34 else int(x) for x in ids if str(x).isdigit() or isinstance(x, int)}
+                is_ativo = True if getattr(g, 'ativo', True) is None else bool(g.ativo)
+                if is_ativo:
+                    active_ids.update(mapped)
+                else:
+                    inactive_ids.update(mapped)
+            return inactive_ids - active_ids
+        finally:
+            db.close()
+    except Exception as err:
+        print(f"Aviso ao consultar grupos desativados na automação: {err}")
+        return set()
+
+
 def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
     # 1. Load credentials
     login = os.environ.get('KAIROS_LOGIN') or os.environ.get('LOGIN')
@@ -54,6 +96,17 @@ def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
     else:
         # Mapeia IDs selecionáveis: 33 -> 35 e 34 -> 36 para acesso às URLs web (o relógio 37 permanece 37)
         relogio_ids = [35 if rid == 33 else 36 if rid == 34 else rid for rid in relogio_ids]
+
+    disabled_web_ids = _get_disabled_web_clock_ids()
+    if disabled_web_ids:
+        ignorados = [rid for rid in relogio_ids if rid in disabled_web_ids]
+        if ignorados:
+            relogio_ids = [rid for rid in relogio_ids if rid not in disabled_web_ids]
+            yield f"⏸️ Ignorando {len(ignorados)} relógio(s) de grupo(s) desativado(s): {ignorados}\n"
+
+    if not relogio_ids:
+        yield "❌ Erro: Nenhum relógio ativo disponível para executar a automação (todos os relógios informados pertencem a grupos desativados).\n"
+        return
 
     yield "🔄 Iniciando automação com Playwright...\n"
     

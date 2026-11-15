@@ -132,6 +132,7 @@ class RelogioGrupo(Base):
     id = Column(Integer, primary_key=True)
     nome = Column(String(100), unique=True, nullable=False)
     relogios = Column(Text, nullable=False, default='[]')  # JSON array string: ex. '[1, 11, 23, 29]'
+    ativo = Column(Boolean, default=True, nullable=False)
     created_at = Column(DateTime, default=datetime.datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.datetime.utcnow, onupdate=datetime.datetime.utcnow)
 
@@ -274,6 +275,15 @@ def init_db():
         if result_fim.scalar() == 0:
             print("Adicionando coluna data_fim_ferias à tabela pessoas...")
             conn.execute(text("ALTER TABLE pessoas ADD data_fim_ferias DATETIME NULL"))
+            conn.commit()
+
+        result_ativo = conn.execute(text(
+            "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_NAME = 'relogio_grupos' AND COLUMN_NAME = 'ativo'"
+        ))
+        if result_ativo.scalar() == 0:
+            print("Adicionando coluna ativo à tabela relogio_grupos...")
+            conn.execute(text("ALTER TABLE relogio_grupos ADD ativo BIT NOT NULL DEFAULT 1"))
             conn.commit()
 
     Session = sessionmaker(bind=engine)

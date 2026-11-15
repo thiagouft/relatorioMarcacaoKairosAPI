@@ -57,12 +57,38 @@ def _normalize_group_name(name):
     s = unicodedata.normalize('NFKD', str(name)).encode('ASCII', 'ignore').decode('ASCII')
     return " ".join(s.upper().split())
 
-def get_clock_groups(for_records=False):
+def _ensure_relogio_grupo_ativo_column():
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            res = conn.execute(text(
+                "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_NAME = 'relogio_grupos' AND COLUMN_NAME = 'ativo'"
+            ))
+            if res.scalar() == 0:
+                conn.execute(text("ALTER TABLE relogio_grupos ADD ativo BIT NOT NULL DEFAULT 1"))
+                conn.commit()
+    except Exception as e:
+        print(f"Aviso ao verificar coluna ativo em relogio_grupos: {e}")
+
+_ensure_relogio_grupo_ativo_column()
+
+def _parse_grupo_relogios(relogios_json):
+    try:
+        ids = json.loads(relogios_json)
+        if isinstance(ids, list):
+            return [int(x) for x in ids if str(x).isdigit() or isinstance(x, int)]
+    except Exception:
+        pass
+    return []
+
+def get_clock_groups(for_records=False, include_inactive=True):
     """
     Retorna o mapeamento dinâmico de grupos e seus respectivos IDs de relógios.
     Se for_records=True (para consultas de marcações/locais de ponto em app.py),
     garante a equivalência entre RelogioNumero (33, 34) e RelogioID de marcações (35, 36)
     referentes aos relógios 0171 e 0172 (PI SAO FELIX).
+    Se include_inactive=False, omite grupos marcados como desativados (ativo=False).
     """
     db = get_db_session()
     try:
@@ -70,15 +96,10 @@ def get_clock_groups(for_records=False):
         if grupos_db:
             grupos = {}
             for g in grupos_db:
-                try:
-                    ids = json.loads(g.relogios)
-                    if isinstance(ids, list):
-                        ids = [int(x) for x in ids if str(x).isdigit() or isinstance(x, int)]
-                    else:
-                        ids = []
-                except Exception:
-                    ids = []
-                grupos[g.nome] = ids
+                is_ativo = True if getattr(g, 'ativo', True) is None else bool(g.ativo)
+                if not include_inactive and not is_ativo:
+                    continue
+                grupos[g.nome] = _parse_grupo_relogios(g.relogios)
         else:
             grupos = {k: list(v) for k, v in INITIAL_CLOCK_GROUPS.items()}
     except Exception as e:
@@ -106,7 +127,7 @@ def get_clock_groups(for_records=False):
                 has_pi_sao_felix_clocks = True
             grupos[g_nome] = sorted(list(id_set))
 
-        if not has_pi_sao_felix_clocks:
+        if include_inactive and not has_pi_sao_felix_clocks:
             grupos["PI SAO FELIX"] = [33, 34, 35, 36]
     else:
         # Para envio de comandos (ScheduleCommands), garante sempre os números reais (33 e 34)
@@ -115,6 +136,64 @@ def get_clock_groups(for_records=False):
             grupos[g_nome] = list(dict.fromkeys(mapped))
 
     return grupos
+
+def _expand_equivalent_clock_ids(ids):
+    expanded = set()
+    for x in ids:
+        try:
+            cid = int(x)
+            expanded.add(cid)
+            if cid in (33, 35):
+                expanded.update([33, 35])
+            elif cid in (34, 36):
+                expanded.update([34, 36])
+        except (ValueError, TypeError):
+            pass
+    return expanded
+
+def get_disabled_clock_ids():
+    """
+    Retorna o conjunto de IDs de relógios que pertencem a grupos desativados
+    e não pertencem a nenhum grupo ativo.
+    """
+    db = get_db_session()
+    try:
+        grupos_db = db.query(RelogioGrupo).all()
+        if not grupos_db:
+            return set()
+        active_ids = set()
+        inactive_ids = set()
+        for g in grupos_db:
+            ids = _parse_grupo_relogios(g.relogios)
+            is_ativo = True if getattr(g, 'ativo', True) is None else bool(g.ativo)
+            if is_ativo:
+                active_ids.update(_expand_equivalent_clock_ids(ids))
+            else:
+                inactive_ids.update(_expand_equivalent_clock_ids(ids))
+        return inactive_ids - active_ids
+    except Exception as e:
+        print(f"Erro ao buscar relógios de grupos desativados: {e}")
+        return set()
+    finally:
+        db.close()
+
+def filter_active_clock_ids(clock_ids):
+    """
+    Remove da lista os relógios pertencentes a grupos desativados,
+    preservando a ordem e evitando duplicatas.
+    """
+    if not clock_ids:
+        return []
+    disabled = get_disabled_clock_ids()
+    result = []
+    for cid in clock_ids:
+        try:
+            cid_int = int(cid)
+            if cid_int not in disabled:
+                result.append(cid_int)
+        except (ValueError, TypeError):
+            pass
+    return list(dict.fromkeys(result))
 
 # Login Decorator
 def login_required(f):
@@ -607,7 +686,8 @@ def api_mapeamento_relogios_dados():
             grupos_list.append({
                 'id': g.id,
                 'nome': g.nome,
-                'relogios': ids
+                'relogios': ids,
+                'ativo': True if getattr(g, 'ativo', True) is None else bool(g.ativo)
             })
 
         return jsonify({
@@ -759,6 +839,35 @@ def api_mapeamento_relogios_grupo_salvar():
     except Exception as e:
         return jsonify({'sucesso': False, 'mensagem': f'Erro ao salvar grupo: {str(e)}'}), 500
 
+@app.route('/api/mapeamento_relogios/grupo/toggle_ativo/<int:grupo_id>', methods=['POST'])
+@permission_required('mapeamento_relogios')
+def api_mapeamento_relogios_grupo_toggle_ativo(grupo_id):
+    db = get_db_session()
+    try:
+        grupo = db.query(RelogioGrupo).get(grupo_id)
+        if not grupo:
+            return jsonify({'sucesso': False, 'mensagem': 'Grupo não encontrado.'}), 404
+
+        atual = True if getattr(grupo, 'ativo', True) is None else bool(grupo.ativo)
+        novo_status = not atual
+        grupo.ativo = novo_status
+        grupo.updated_at = datetime.datetime.utcnow()
+        db.commit()
+
+        acao_texto = "Ativou" if novo_status else "Desativou"
+        log_action(f"{acao_texto} grupo de relógios '{grupo.nome}' (#{grupo_id})")
+        msg = f"Grupo '{grupo.nome}' {'ativado' if novo_status else 'desativado'} com sucesso."
+        return jsonify({
+            'sucesso': True,
+            'ativo': novo_status,
+            'mensagem': msg
+        })
+    except Exception as e:
+        db.rollback()
+        return jsonify({'sucesso': False, 'mensagem': f'Erro ao alterar status do grupo: {str(e)}'}), 500
+    finally:
+        db.close()
+
 @app.route('/api/mapeamento_relogios/grupo/excluir/<int:grupo_id>', methods=['POST'])
 @permission_required('mapeamento_relogios')
 def api_mapeamento_relogios_grupo_excluir(grupo_id):
@@ -791,7 +900,7 @@ def admin_locais_ponto():
 def envio_comando():
     log_action('Acessou menu de Envio de Comandos')
     permissions = get_menu_permissions()
-    return render_template('envio_comando.html', is_admin=session.get('is_admin'), permissions=permissions, grupos_relogios=get_clock_groups())
+    return render_template('envio_comando.html', is_admin=session.get('is_admin'), permissions=permissions, grupos_relogios=get_clock_groups(for_records=False, include_inactive=False))
 
 @app.route('/admin/agendamento_comandos')
 @app.route('/agendamento_comandos')
@@ -799,7 +908,7 @@ def envio_comando():
 def agendamento_comandos():
     log_action('Acessou menu de Agendamento de Comandos')
     permissions = get_menu_permissions()
-    return render_template('agendamento_comandos.html', is_admin=session.get('is_admin'), permissions=permissions, grupos_relogios=get_clock_groups())
+    return render_template('agendamento_comandos.html', is_admin=session.get('is_admin'), permissions=permissions, grupos_relogios=get_clock_groups(for_records=False, include_inactive=False))
 
 @app.route('/admin/comandos_agendados')
 @app.route('/comandos_agendados')
@@ -1514,9 +1623,10 @@ def api_intersticio_bloquear():
                     relogio_list.append(int(num))
                 except ValueError:
                     pass
-                    
+
+        relogio_list = filter_active_clock_ids(relogio_list)
         if not relogio_list:
-            return jsonify({'sucesso': False, 'mensagem': 'Nenhum relógio válido cadastrado.'})
+            return jsonify({'sucesso': False, 'mensagem': 'Nenhum relógio ativo válido cadastrado.'})
             
         # 2. Configurações para comando de bloqueio (Excluir Lista de Credenciais e Excluir Lista de Pessoas)
         config_options = {
@@ -1647,21 +1757,26 @@ def api_intersticio_desbloquear():
                                 clock_ids.add(int(num))
                             except ValueError:
                                 pass
-            
+
+            clock_ids = set(filter_active_clock_ids(clock_ids))
             if not clock_ids:
-                erros.append(f"Matrícula {matricula} não possui relógios válidos no último mês e nenhum relógio ativo.")
+                erros.append(f"Matrícula {matricula} não possui relógios ativos válidos para agendamento.")
                 continue
                 
-            # Identificar a quais grupos de relógios (locais de ponto) a matrícula pertence
+            # Identificar a quais grupos ativos de relógios (locais de ponto) a matrícula pertence
             grupos_associados = []
-            clock_groups = get_clock_groups(for_records=True)
+            clock_groups = get_clock_groups(for_records=True, include_inactive=False)
             for grupo_nome, grupo_ids in clock_groups.items():
                 if any(rid in grupo_ids for rid in clock_ids):
                     grupos_associados.append(grupo_nome)
             
             if not grupos_associados:
-                # Caso a matrícula não pertença a nenhum grupo, agrupa pelos relógios específicos dela
-                real_clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_ids}))
+                # Caso a matrícula não pertença a nenhum grupo ativo, agrupa pelos relógios ativos específicos dela
+                real_clock_ids = filter_active_clock_ids(
+                    sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_ids}))
+                )
+                if not real_clock_ids:
+                    continue
                 key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), None, tuple(real_clock_ids))
                 if key not in agrupamentos:
                     agrupamentos[key] = []
@@ -1670,7 +1785,11 @@ def api_intersticio_desbloquear():
             else:
                 for grupo_nome in grupos_associados:
                     # Agrupa pelo local de ponto, contendo os números reais de relógio do grupo (33, 34)
-                    grupo_clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups[grupo_nome]}))
+                    grupo_clock_ids = filter_active_clock_ids(
+                        sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups[grupo_nome]}))
+                    )
+                    if not grupo_clock_ids:
+                        continue
                     key = (liberacao_dt.strftime('%Y-%m-%d %H:%M:%S'), grupo_nome, tuple(grupo_clock_ids))
                     if key not in agrupamentos:
                         agrupamentos[key] = []
@@ -2376,6 +2495,12 @@ def api_admin_locais_ponto():
 def api_envio_comando_relogios():
     log_action('Consultou lista de relógios disponíveis')
     relogios = fetch_clocks()
+    disabled_ids = get_disabled_clock_ids()
+    if disabled_ids and relogios:
+        relogios = [
+            r for r in relogios
+            if r.get('RelogioNumero') is None or int(r.get('RelogioNumero')) not in disabled_ids
+        ]
     return jsonify(relogios)
 
 @app.route('/api/envio_comando/processar', methods=['POST'])
@@ -2387,7 +2512,10 @@ def api_envio_comando_processar():
         matriculas_str = request.form.get('matriculas', '')
         
         config_options = json.loads(comandos_str)
-        relogio_list = json.loads(relogios_str)
+        relogio_list = filter_active_clock_ids(json.loads(relogios_str))
+        if not relogio_list:
+            return jsonify({'sucesso': False, 'mensagem': 'Nenhum relógio ativo selecionado (os relógios informados estão em grupos desativados).'}), 400
+        relogios_str = json.dumps(relogio_list)
         
         pesquisa_falha = []
         crachas_sucesso = []
@@ -2535,7 +2663,7 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                     f_log.write("Consultando API do Kairos...\n\n")
                     f_log.flush()
                     
-                    clock_groups = get_clock_groups(for_records=True)
+                    clock_groups = get_clock_groups(for_records=True, include_inactive=False)
                     grupo_crachas = {grupo: set() for grupo in clock_groups}
                     crachas_sem_dados = []
                     crachas_inexistentes = []
@@ -2608,7 +2736,9 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                     agendamentos_criados = 0
                     for grupo, crachas in grupo_crachas.items():
                         if crachas:
-                            clock_ids = sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups.get(grupo, [])}))
+                            clock_ids = filter_active_clock_ids(
+                                sorted(list({33 if cid == 35 else 34 if cid == 36 else cid for cid in clock_groups.get(grupo, [])}))
+                            )
                             if clock_ids:
                                 novo_agendamento = AgendamentoComando(
                                     usuario=f"Sistema (Recorrente Desbloqueio #{command.id})",
@@ -2681,12 +2811,13 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                                         relogio_list.append(int(num))
                                     except ValueError:
                                         pass
-                        
+
+                        relogio_list = filter_active_clock_ids(relogio_list)
                         if not relogio_list:
-                            f_log.write("Nenhum relógio válido cadastrado encontrado para envio.\n")
+                            f_log.write("Nenhum relógio ativo válido encontrado para envio.\n")
                             f_log.flush()
                         else:
-                            f_log.write(f"Relógios encontrados ({len(relogio_list)}): {relogio_list}\n")
+                            f_log.write(f"Relógios ativos encontrados ({len(relogio_list)}): {relogio_list}\n")
                             f_log.write("Agendando comandos de bloqueio (Excluir Lista de Credenciais e Excluir Lista de Pessoas) na fila imediata...\n")
                             f_log.flush()
                             
@@ -2862,12 +2993,13 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                                         relogio_list.append(int(num))
                                     except ValueError:
                                         pass
-                        
+
+                        relogio_list = filter_active_clock_ids(relogio_list)
                         if not relogio_list:
-                            f_log.write("Nenhum relógio válido cadastrado encontrado para envio de bloqueio.\n\n")
+                            f_log.write("Nenhum relógio ativo válido encontrado para envio de bloqueio.\n\n")
                             f_log.flush()
                         else:
-                            f_log.write(f"Relógios encontrados ({len(relogio_list)}): {relogio_list}\n")
+                            f_log.write(f"Relógios ativos encontrados ({len(relogio_list)}): {relogio_list}\n")
                             f_log.write("Disparando comando de exclusão nos relógios...\n")
                             f_log.flush()
                             
@@ -3043,9 +3175,15 @@ def process_scheduled_commands_worker():
 
                 try:
                     comandos_obj = json.loads(job.comandos)
-                    relogio_list = json.loads(job.relogios)
+                    relogio_list = filter_active_clock_ids(json.loads(job.relogios))
                     matriculas_list = json.loads(job.matriculas)
                     funcionarios = [int(m) for m in matriculas_list if str(m).isdigit()]
+
+                    if not relogio_list:
+                        job.status = 'Erro'
+                        job.resultado = 'Todos os relógios deste agendamento pertencem a grupos desativados.'
+                        db.commit()
+                        continue
 
                     if not funcionarios:
                         job.status = 'Erro'
@@ -3228,6 +3366,14 @@ def api_agendamento_comandos_criar():
         if not funcionarios:
             return jsonify({'sucesso': False, 'mensagem': 'Nenhuma matrícula válida informada.'}), 400
 
+        try:
+            relogio_list = filter_active_clock_ids(json.loads(relogios_str))
+        except Exception:
+            relogio_list = []
+        if not relogio_list:
+            return jsonify({'sucesso': False, 'mensagem': 'Nenhum relógio ativo selecionado (os relógios informados estão em grupos desativados).'}), 400
+        relogios_str = json.dumps(relogio_list)
+
         if request.is_json:
             observacao = data.get('observacao', '').strip()
         else:
@@ -3272,10 +3418,10 @@ def api_agendamento_comandos_criar_por_local():
         except ValueError:
             return jsonify({'sucesso': False, 'mensagem': 'Formato de data e hora inválido.'}), 400
 
-        clock_groups = get_clock_groups(for_records=False)
+        clock_groups = get_clock_groups(for_records=False, include_inactive=False)
         clock_ids = clock_groups.get(location, [])
         if not clock_ids:
-            return jsonify({'sucesso': False, 'mensagem': f'Local {location} não encontrado nos grupos de relógios.'}), 400
+            return jsonify({'sucesso': False, 'mensagem': f'Local {location} não encontrado ou está desativado nos grupos de relógios.'}), 400
 
         comandos_dict = {
             'EnviarListaCredenciais': True,
@@ -3485,9 +3631,9 @@ def api_envio_comando_associar():
         relogios_str = request.form.get('relogios', '[]')
         matriculas_str = request.form.get('matriculas', '')
         
-        relogio_list = json.loads(relogios_str)
+        relogio_list = filter_active_clock_ids(json.loads(relogios_str))
         if not relogio_list:
-            return jsonify({'sucesso': False, 'mensagem': "Campo 'relogios' é obrigatório."}), 400
+            return jsonify({'sucesso': False, 'mensagem': "Nenhum relógio ativo selecionado (os relógios informados pertencem a grupos desativados)."}), 400
             
         comandos_list = {
             'EnviarListaCredenciais': True,
@@ -3724,10 +3870,10 @@ def api_envio_comando_por_local():
         if not location or not crachas:
             return jsonify({'sucesso': False, 'mensagem': 'Local e lista de crachás são obrigatórios.'}), 400
 
-        clock_groups = get_clock_groups(for_records=False)
+        clock_groups = get_clock_groups(for_records=False, include_inactive=False)
         clock_ids = clock_groups.get(location, [])
         if not clock_ids:
-            return jsonify({'sucesso': False, 'mensagem': f'Local {location} não encontrado nos grupos de relógios.'}), 400
+            return jsonify({'sucesso': False, 'mensagem': f'Local {location} não encontrado ou está desativado nos grupos de relógios.'}), 400
 
         config_options = {
             'EnviarListaCredenciais': True,
@@ -3778,7 +3924,7 @@ def api_envio_comando_todos_locais():
             'EnviarListaTemplate': True
         }
 
-        clock_groups = get_clock_groups(for_records=False)
+        clock_groups = get_clock_groups(for_records=False, include_inactive=False)
         db = get_db_session()
         agendamentos_criados = []
 
@@ -3806,7 +3952,7 @@ def api_envio_comando_todos_locais():
         db.close()
 
         if not agendamentos_criados:
-            return jsonify({'sucesso': False, 'mensagem': 'Nenhum agendamento gerado (locais sem relógios ou crachás válidos).'}), 400
+            return jsonify({'sucesso': False, 'mensagem': 'Nenhum agendamento gerado (locais desativados, sem relógios ou sem crachás válidos).'}), 400
 
         return jsonify({
             'sucesso': True,
@@ -3843,7 +3989,7 @@ def api_agendamento_comandos_criar_todos_locais():
             'EnviarListaTemplate': True
         }
 
-        clock_groups = get_clock_groups(for_records=False)
+        clock_groups = get_clock_groups(for_records=False, include_inactive=False)
         db = get_db_session()
         agendamentos_criados = []
 
@@ -3871,7 +4017,7 @@ def api_agendamento_comandos_criar_todos_locais():
         db.close()
 
         if not agendamentos_criados:
-            return jsonify({'sucesso': False, 'mensagem': 'Nenhum agendamento registrado (locais sem relógios ou crachás válidos).'}), 400
+            return jsonify({'sucesso': False, 'mensagem': 'Nenhum agendamento registrado (locais desativados, sem relógios ou sem crachás válidos).'}), 400
 
         return jsonify({'sucesso': True, 'mensagem': f'Agendamentos registrados com sucesso para todos os {len(agendamentos_criados)} locais.'})
     except Exception as e:
