@@ -4677,6 +4677,33 @@ def cadastros_pessoa_detalhe(chapa):
     finally:
         db.close()
 
+@app.route('/cadastros/pessoas/<chapa>/limpar_ferias', methods=['POST'])
+@login_required
+@permission_required('cadastros')
+def cadastros_pessoa_limpar_ferias(chapa):
+    db = get_db_session()
+    try:
+        p = db.query(Pessoa).filter_by(chapa=chapa).first()
+        if not p:
+            flash('Funcionário não encontrado.', 'danger')
+            return redirect(url_for('cadastros_pessoas'))
+
+        p.data_inicio_ferias = None
+        p.data_fim_ferias = None
+        db.commit()
+        log_action(f'Cancelou/limpou manualmente as férias da Pessoa: {p.chapa} ({p.nome})')
+        flash(f'Férias de {p.nome} ({p.chapa}) canceladas/limpas com sucesso.', 'success')
+    except Exception as e:
+        db.rollback()
+        flash(f'Erro ao limpar férias: {str(e)}', 'danger')
+    finally:
+        db.close()
+
+    next_url = request.form.get('next', '').strip()
+    if next_url and next_url.startswith('/') and not next_url.startswith('//'):
+        return redirect(next_url)
+    return redirect(url_for('cadastros_pessoas'))
+
 def map_excel_columns(df):
     import unicodedata
     import re

@@ -37,10 +37,26 @@
     {% include 'navbar.html' %}
 
     <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
         <div class="card" style="max-width: 800px; margin: 20px auto;">
-            <div class="card-header" style="border-bottom: 2px solid var(--primary-blue); padding-bottom: 10px;">
+            <div class="card-header" style="border-bottom: 2px solid var(--primary-blue); padding-bottom: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                 <h2 style="color: var(--primary-blue); margin: 0;">Cadastro Completo</h2>
-                <a href="{{ url_for('cadastros_pessoas') }}" class="btn" style="background-color: var(--border-gray); color: var(--dark-bg); width: auto; text-decoration: none; border-radius: 4px;">Voltar</a>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    {% if pessoa.data_inicio_ferias or pessoa.data_fim_ferias %}
+                    <form method="POST" action="{{ url_for('cadastros_pessoa_limpar_ferias', chapa=pessoa.chapa) }}" style="margin: 0;" onsubmit="return confirm('Deseja realmente cancelar e limpar as datas de férias de {{ pessoa.nome }} ({{ pessoa.chapa }})?');">
+                        <input type="hidden" name="next" value="{{ url_for('cadastros_pessoa_detalhe', chapa=pessoa.chapa) }}">
+                        <button type="submit" class="btn btn-danger" style="width: auto; border-radius: 4px;">Cancelar Férias</button>
+                    </form>
+                    {% endif %}
+                    <a href="{{ url_for('cadastros_pessoas') }}" class="btn" style="background-color: var(--border-gray); color: var(--dark-bg); width: auto; text-decoration: none; border-radius: 4px;">Voltar</a>
+                </div>
             </div>
 
             <div class="detail-grid">
