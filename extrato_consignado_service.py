@@ -15,6 +15,7 @@ ROW_PATTERN = re.compile(
     r'(\d{3}\.\d{3}\.\d{3}-\d{2})\s+'    # 5: CPF (ex: 055.647.302-75)
     r'(\S+)\s+'                          # 6: Número do Contrato
     r'(\d+)\s+'                          # 7: Instituição Financeira (ex: 935)
+    r'(?:\S+\s+)?'                       # Opcional: Nº Recibo eSocial (ex: 1.1.0000000045244149881)
     r'([\d\.,]+)$'                       # 8: Valor Consignado na Guia (ex: 100,43)
 )
 
