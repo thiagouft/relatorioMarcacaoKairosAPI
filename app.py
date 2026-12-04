@@ -271,7 +271,9 @@ def enviar_email_log(recorrente_id, tipo, data_hora_str, log_filepath, destinata
         'desbloqueio_ferias_acesso': 'Desbloquear férias acesso II',
         'envio_credenciais_acesso': 'Envio de Credenciais Acesso II',
         'bloqueio_desligamento': 'Bloqueio de desligamento',
-        'verificacao_conclusao': 'Verificação de Conclusão de comando'
+        'verificacao_conclusao': 'Verificação de Conclusão de comando',
+        'verificacao_envio_funcionario': 'Verificação de Envio de Funcionário',
+        'verificacao_excluir_funcionario': 'Verificação de Excluir Funcionário'
     }
     tipo_bonito = tipos_nome.get(tipo, tipo)
     
@@ -2607,8 +2609,8 @@ def execute_recurrent_command(command_id, executed_by_user="Sistema (Recorrente)
                 for line in run_relogio_automation('ponteiro', data_personalizada=yesterday_str, relogio_ids=None):
                     f_log.write(fix_utf8_mojibake(line))
                     f_log.flush()
-            elif command.tipo == 'verificacao_conclusao':
-                for line in run_relogio_automation('verificacao_conclusao', relogio_ids=None):
+            elif command.tipo in ('verificacao_conclusao', 'verificacao_envio_funcionario', 'verificacao_excluir_funcionario'):
+                for line in run_relogio_automation(command.tipo, relogio_ids=None):
                     f_log.write(fix_utf8_mojibake(line))
                     f_log.flush()
             elif command.tipo == 'desbloqueio_ferias':

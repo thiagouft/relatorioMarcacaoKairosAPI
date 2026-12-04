@@ -73,6 +73,10 @@
                                 <strong style="color: #c62828;">🚫 Bloqueio de desligamento</strong>
                                 {% elif cmd.tipo == 'verificacao_conclusao' %}
                                 <strong style="color: #9c27b0;">🔍 Verificação de Conclusão de comando</strong>
+                                {% elif cmd.tipo == 'verificacao_envio_funcionario' %}
+                                <strong style="color: #0288d1;">🔍 Verificação de Envio de Funcionário</strong>
+                                {% elif cmd.tipo == 'verificacao_excluir_funcionario' %}
+                                <strong style="color: #7b1fa2;">🔍 Verificação de Excluir Funcionário</strong>
                                 {% else %}
                                 {{ cmd.tipo }}
                                 {% endif %}
@@ -197,6 +201,8 @@
                         <option value="envio_credenciais_acesso">🔑 Envio de Credenciais Acesso II</option>
                         <option value="bloqueio_desligamento">🚫 Bloqueio de desligamento</option>
                         <option value="verificacao_conclusao">🔍 Verificação de Conclusão de comando (Todos os Relógios)</option>
+                        <option value="verificacao_envio_funcionario">🔍 Verificação de Envio de Funcionário (Todos os Relógios)</option>
+                        <option value="verificacao_excluir_funcionario">🔍 Verificação de Excluir Funcionário (Todos os Relógios)</option>
                     </select>
                 </div>
                 

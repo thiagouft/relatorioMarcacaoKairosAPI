@@ -6,6 +6,24 @@ from dotenv import load_dotenv, dotenv_values
 
 load_dotenv()
 
+VERIFICACAO_CONFIGS = {
+    'verificacao_conclusao': {
+        'inicio': '🔍 Iniciando verificação de conclusão de comandos nos relógios...\n',
+        'fim': '\n🏁 Automação de Verificação de Conclusão concluída!\n',
+        'termos': ['Buscar status do relógio', 'Atualizar data e hora'],
+    },
+    'verificacao_envio_funcionario': {
+        'inicio': '🔍 Iniciando verificação de Envio de Funcionário nos relógios...\n',
+        'fim': '\n🏁 Automação de Verificação de Envio de Funcionário concluída!\n',
+        'termos': ['Enviar lista de funcionários / credenciais', 'Enviar lista de templates'],
+    },
+    'verificacao_excluir_funcionario': {
+        'inicio': '🔍 Iniciando verificação de Excluir Funcionário nos relógios...\n',
+        'fim': '\n🏁 Automação de Verificação de Excluir Funcionário concluída!\n',
+        'termos': ['Excluir lista de credenciais', 'Excluir lista de funcionários'],
+    },
+}
+
 def get_previous_date():
     yesterday = datetime.datetime.now() - datetime.timedelta(days=1)
     return yesterday.strftime('%d/%m/%Y')
@@ -225,8 +243,10 @@ def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
             
             yield "\n🏁 Automação de Data e Hora concluída!\n"
 
-        elif tipo == 'verificacao_conclusao':
-            yield "🔍 Iniciando verificação de conclusão de comandos nos relógios...\n"
+        elif tipo in VERIFICACAO_CONFIGS:
+            cfg = VERIFICACAO_CONFIGS[tipo]
+            termos = cfg['termos']
+            yield cfg['inicio']
             for i in relogio_ids:
                 advanced_url = f"https://www.dimepkairos.com.br/Dimep/Relogios/Advanced/{i}"
                 yield f"\n🔄 Verificando status dos comandos para o relógio {i}...\n"
@@ -234,7 +254,7 @@ def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
                     page.goto(advanced_url, wait_until='domcontentloaded')
                     time.sleep(1.0)
                     
-                    status_dict = page.evaluate("""() => {
+                    status_dict = page.evaluate("""(termos) => {
                         const rows = Array.from(document.querySelectorAll('tr'));
                         const results = {};
                         for (const row of rows) {
@@ -242,13 +262,13 @@ def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
                             if (cols.length >= 2) {
                                 const desc = cols[0].textContent.trim();
                                 const status = cols[1].textContent.trim();
-                                if (desc.includes('Buscar status do relógio') || desc.includes('Atualizar data e hora')) {
+                                if (termos.some(t => desc.includes(t))) {
                                     results[desc] = status;
                                 }
                             }
                         }
                         return results;
-                    }""")
+                    }""", termos)
                     
                     if not status_dict:
                         yield f"⚠️ Relógio {i}: Tabela de agendamentos não encontrada ou sem comandos de interesse.\n"
@@ -259,7 +279,7 @@ def run_relogio_automation(tipo, data_personalizada=None, relogio_ids=None):
                 except Exception as inner_err:
                     yield f"❌ Erro ao verificar relógio {i}: {str(inner_err)}\n"
                     continue
-            yield "\n🏁 Automação de Verificação de Conclusão concluída!\n"
+            yield cfg['fim']
 
         else:
             # Pointer Repositioning
