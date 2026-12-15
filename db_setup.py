@@ -58,6 +58,7 @@ class Horario(Base):
     __tablename__ = 'horarios'
     codigo = Column(String(50), primary_key=True)
     descricao = Column(String(200), nullable=False)
+    hora_inicio_fim_dia = Column(String(5), nullable=False, default='00:00')
 
 class Secao(Base):
     __tablename__ = 'secoes'
@@ -284,6 +285,15 @@ def init_db():
         if result_ativo.scalar() == 0:
             print("Adicionando coluna ativo à tabela relogio_grupos...")
             conn.execute(text("ALTER TABLE relogio_grupos ADD ativo BIT NOT NULL DEFAULT 1"))
+            conn.commit()
+
+        result_virada = conn.execute(text(
+            "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_NAME = 'horarios' AND COLUMN_NAME = 'hora_inicio_fim_dia'"
+        ))
+        if result_virada.scalar() == 0:
+            print("Adicionando coluna hora_inicio_fim_dia à tabela horarios...")
+            conn.execute(text("ALTER TABLE horarios ADD hora_inicio_fim_dia VARCHAR(5) NOT NULL DEFAULT ('00:00')"))
             conn.commit()
 
     Session = sessionmaker(bind=engine)

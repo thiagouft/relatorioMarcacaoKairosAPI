@@ -141,6 +141,10 @@
                             <input type="checkbox" id="perm_extrato_consignado" name="extrato_consignado">
                             Extrato Consignado
                         </label>
+                        <label>
+                            <input type="checkbox" id="perm_espelho_manual" name="espelho_manual">
+                            Espelho Manual
+                        </label>
                     </div>
                 </div>
 
@@ -242,6 +246,7 @@
             document.getElementById('perm_intersticio').checked = permissions.intersticio === true;
             document.getElementById('perm_exportar_csv').checked = permissions.exportar_csv === true;
             document.getElementById('perm_extrato_consignado').checked = permissions.extrato_consignado === true;
+            document.getElementById('perm_espelho_manual').checked = permissions.espelho_manual === true;
             document.getElementById('perm_cadastros').checked = permissions.cadastros === true;
         }
 

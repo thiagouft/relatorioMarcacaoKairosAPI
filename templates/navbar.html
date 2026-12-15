@@ -54,9 +54,9 @@
                 {% endif %}
 
                 <!-- 3. Ferramentas -->
-                {% if is_admin or permissions.hora_extra_acumulada or permissions.exportar_csv or permissions.extrato_consignado %}
+                {% if is_admin or permissions.hora_extra_acumulada or permissions.exportar_csv or permissions.extrato_consignado or permissions.espelho_manual %}
                 <div class="dropdown">
-                    <button class="dropbtn" {% if active_page in ['hora_extra_acumulada', 'exportar_csv', 'extrato_consignado'] %}style="font-weight: bold; border-bottom: 2px solid var(--accent-color);"{% endif %}>Ferramentas</button>
+                    <button class="dropbtn" {% if active_page in ['hora_extra_acumulada', 'exportar_csv', 'extrato_consignado', 'espelho_manual'] %}style="font-weight: bold; border-bottom: 2px solid var(--accent-color);"{% endif %}>Ferramentas</button>
                     <div class="dropdown-content">
                         {% if is_admin or permissions.hora_extra_acumulada %}
                         <a href="{{ url_for('hora_extra_acumulada') }}">Hora Extra Acumulada</a>
@@ -66,6 +66,9 @@
                         {% endif %}
                         {% if is_admin or permissions.extrato_consignado %}
                         <a href="{{ url_for('extrato_consignado') }}">Extrato Consignado</a>
+                        {% endif %}
+                        {% if is_admin or permissions.espelho_manual %}
+                        <a href="{{ url_for('espelho_manual') }}">Espelho Manual</a>
                         {% endif %}
                     </div>
                 </div>

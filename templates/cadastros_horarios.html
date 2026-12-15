@@ -38,19 +38,45 @@
                         <tr>
                             <th>Código do Horário</th>
                             <th>Descrição do Horário</th>
+                            <th>Hora início/fim de dia</th>
+                            <th>Ações</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% if horarios %}
                             {% for h in horarios %}
+                            {% set virada = h.hora_inicio_fim_dia or '00:00' %}
                             <tr>
                                 <td><strong>{{ h.codigo }}</strong></td>
                                 <td>{{ h.descricao }}</td>
+                                <td>
+                                    {% if virada != '00:00' %}
+                                    <span style="display: inline-block; background-color: #dbeafe; color: #1e40af; padding: 3px 10px; border-radius: 12px; font-weight: 600; font-size: 0.85rem;">{{ virada }}</span>
+                                    {% else %}
+                                    <span style="display: inline-block; background-color: #f1f5f9; color: #475569; padding: 3px 10px; border-radius: 12px; font-weight: 600; font-size: 0.85rem;">{{ virada }}</span>
+                                    {% endif %}
+                                </td>
+                                <td style="white-space: nowrap;">
+                                    <div style="display: inline-flex; gap: 6px; align-items: center;">
+                                        <button type="button" class="btn btn-primary"
+                                            style="padding: 5px 10px; font-size: 0.85rem; width: auto;"
+                                            data-codigo="{{ h.codigo }}"
+                                            data-descricao="{{ h.descricao }}"
+                                            data-virada="{{ virada }}"
+                                            onclick="openViradaModal(this)">
+                                            Editar Virada
+                                        </button>
+                                        <a href="{{ url_for('cadastros_horario_detalhe', code=h.codigo) }}" class="btn"
+                                            style="padding: 5px 10px; font-size: 0.85rem; width: auto; background-color: var(--border-gray); color: var(--dark-bg); text-decoration: none;">
+                                            Detalhes
+                                        </a>
+                                    </div>
+                                </td>
                             </tr>
                             {% endfor %}
                         {% else %}
                             <tr>
-                                <td colspan="2" style="text-align: center; color: var(--text-gray); font-style: italic;">Nenhum horário cadastrado.</td>
+                                <td colspan="4" style="text-align: center; color: var(--text-gray); font-style: italic;">Nenhum horário cadastrado.</td>
                             </tr>
                         {% endif %}
                     </tbody>
@@ -58,6 +84,53 @@
             </div>
         </div>
     </div>
+
+    <!-- Modal de Edição Rápida de Hora início/fim de dia -->
+    <div id="viradaModal" class="modal" style="display: none;">
+        <div class="modal-content card" style="max-width: 460px;">
+            <span class="close" onclick="closeViradaModal()"
+                style="color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer;">&times;</span>
+            <h3 style="margin-top: 0; color: var(--primary-blue);">Configurar Virada do Dia</h3>
+            <p id="viradaModalSubtitulo" style="color: var(--text-gray); margin-bottom: 14px; font-size: 0.9rem;"></p>
+
+            <div style="background-color: #e0f2fe; border: 1px solid #bae6fd; color: #0c4a6e; padding: 10px 12px; border-radius: 6px; font-size: 0.88rem; margin-bottom: 16px;">
+                Ao alterar este parâmetro, o sistema irá reordenar as marcações com base no novo limite.
+            </div>
+
+            <form id="viradaForm" method="POST" action="">
+                <input type="hidden" name="next" value="{{ url_for('cadastros_horarios', search=search) }}">
+                <div class="form-group">
+                    <label for="modal_hora_virada" style="font-weight: 600;">Hora início/fim de dia:</label>
+                    <input type="time" id="modal_hora_virada" name="hora_inicio_fim_dia" class="form-control" value="00:00" required style="max-width: 150px;">
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+                    <button type="button" class="btn" onclick="closeViradaModal()" style="width: auto; background-color: var(--border-gray); color: var(--dark-bg);">Cancelar</button>
+                    <button type="submit" class="btn btn-primary" style="width: auto;">Salvar</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        function openViradaModal(btn) {
+            const codigo = btn.getAttribute('data-codigo');
+            const descricao = btn.getAttribute('data-descricao');
+            const virada = btn.getAttribute('data-virada') || '00:00';
+            document.getElementById('viradaModalSubtitulo').textContent = `${codigo} - ${descricao}`;
+            document.getElementById('modal_hora_virada').value = virada;
+            document.getElementById('viradaForm').action = `/cadastros/horarios/${encodeURIComponent(codigo)}/hora_virada`;
+            document.getElementById('viradaModal').style.display = 'block';
+        }
+        function closeViradaModal() {
+            document.getElementById('viradaModal').style.display = 'none';
+        }
+        window.addEventListener('click', function(event) {
+            const modal = document.getElementById('viradaModal');
+            if (event.target === modal) {
+                closeViradaModal();
+            }
+        });
+    </script>
 
     <footer class="footer">
         <div class="container footer-content">

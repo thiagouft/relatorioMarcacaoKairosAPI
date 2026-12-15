@@ -73,6 +73,22 @@ def _ensure_relogio_grupo_ativo_column():
 
 _ensure_relogio_grupo_ativo_column()
 
+def _ensure_horario_virada_column():
+    try:
+        from sqlalchemy import text
+        with engine.connect() as conn:
+            res = conn.execute(text(
+                "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_NAME = 'horarios' AND COLUMN_NAME = 'hora_inicio_fim_dia'"
+            ))
+            if res.scalar() == 0:
+                conn.execute(text("ALTER TABLE horarios ADD hora_inicio_fim_dia VARCHAR(5) NOT NULL DEFAULT ('00:00')"))
+                conn.commit()
+    except Exception as e:
+        print(f"Aviso ao verificar coluna hora_inicio_fim_dia em horarios: {e}")
+
+_ensure_horario_virada_column()
+
 def _parse_grupo_relogios(relogios_json):
     try:
         ids = json.loads(relogios_json)
@@ -432,7 +448,8 @@ def login():
                     'cadastros': False,
                     'intersticio': False,
                     'exportar_csv': False,
-                    'extrato_consignado': False
+                    'extrato_consignado': False,
+                    'espelho_manual': False
                 })
                 db.commit()
             session['user_id'] = user.id
@@ -507,7 +524,8 @@ def get_menu_permissions():
             "cadastros": True,
             "intersticio": True,
             "exportar_csv": True,
-            "extrato_consignado": True
+            "extrato_consignado": True,
+            "espelho_manual": True
         }
     db = get_db_session()
     user = db.query(User).get(session.get('user_id'))
@@ -601,7 +619,8 @@ def update_permissions(user_id):
         'cadastros': 'cadastros' in request.form,
         'intersticio': 'intersticio' in request.form,
         'exportar_csv': 'exportar_csv' in request.form,
-        'extrato_consignado': 'extrato_consignado' in request.form
+        'extrato_consignado': 'extrato_consignado' in request.form,
+        'espelho_manual': 'espelho_manual' in request.form
     }
     is_admin = 'is_admin' in request.form
     db = get_db_session()
@@ -1161,6 +1180,269 @@ def exportar_csv():
         locations=locations,
         permissions=permissions,
         current_date=current_date
+    )
+
+@app.route('/espelho_manual')
+@login_required
+@permission_required('espelho_manual')
+def espelho_manual():
+    log_action('Acessou menu Espelho Manual')
+    locations = sorted(get_clock_groups().keys())
+    permissions = get_menu_permissions()
+    current_date = get_local_now().strftime('%Y-%m-%d')
+    db = get_db_session()
+    try:
+        horarios = db.query(Horario).order_by(Horario.codigo).all()
+    finally:
+        db.close()
+    return render_template(
+        'espelho_manual.html',
+        is_admin=session.get('is_admin'),
+        locations=locations,
+        horarios=horarios,
+        permissions=permissions,
+        current_date=current_date
+    )
+
+@app.route('/api/espelho_manual/pesquisar', methods=['POST'])
+@login_required
+@permission_required('espelho_manual')
+def api_espelho_manual_pesquisar():
+    import espelho_manual_service as ems
+
+    data = request.json or {}
+    start_date = data.get('start_date')
+    end_date = data.get('end_date')
+    selected_locations = data.get('locais')
+    selected_horarios = data.get('horarios')
+    req_matricula = (data.get('matricula') or '').strip()
+
+    if not start_date or not end_date:
+        return jsonify({'error': 'Datas de início e fim são obrigatórias'}), 400
+
+    def _clean_date(d_str):
+        parts = d_str.split('-')
+        if len(parts) == 3 and len(parts[2]) > 4:
+            parts[2] = parts[2][:4]
+            return "-".join(parts)
+        return d_str
+
+    start_date = _clean_date(start_date)
+    end_date = _clean_date(end_date)
+
+    try:
+        d1 = datetime.datetime.strptime(start_date, "%d-%m-%Y")
+        d2 = datetime.datetime.strptime(end_date, "%d-%m-%Y")
+        if d1 > d2:
+            return jsonify({'error': 'A data de início não pode ser maior que a data fim.'}), 400
+        days_diff = (d2 - d1).days
+    except ValueError:
+        return jsonify({'error': 'Formato de data inválido. Use o calendário.'}), 400
+
+    if req_matricula:
+        if days_diff > 365:
+            return jsonify({'error': 'Para consulta individual, o intervalo máximo é de 365 dias'}), 400
+    else:
+        if days_diff > 31:
+            return jsonify({'error': 'Para consulta geral, o intervalo máximo é de 31 dias'}), 400
+
+    # Buscar até D+1 na API para capturar saídas da madrugada do último dia filtrado
+    end_date_api = (d2 + datetime.timedelta(days=1)).strftime("%d-%m-%Y")
+
+    all_records = []
+    page = 1
+    total_pages = 1
+    try:
+        while page <= total_pages:
+            payload = {
+                "DataInicio": start_date,
+                "DataFim": end_date_api,
+                "CalculoNaoAtualizado": "true",
+                "Pagina": page,
+                "ResponseType": "AS400V1"
+            }
+            if req_matricula:
+                try:
+                    payload["CrachasPessoa"] = [int(req_matricula)]
+                except ValueError:
+                    return jsonify({'error': 'Matrícula deve ser um número'}), 400
+            else:
+                payload["IdsPessoa"] = [0]
+
+            response = requests.post(
+                app.config['KAIROS_API_URL'],
+                json=payload,
+                headers=app.config['KAIROS_HEADERS'],
+                timeout=TIMEOUT
+            )
+            if response.status_code != 200:
+                return jsonify({'error': 'Erro ao consultar API Kairos'}), 500
+
+            resp_json = response.json()
+            if not resp_json.get('Sucesso'):
+                return jsonify({'error': resp_json.get('Mensagem', 'Erro desconhecido na API')}), 500
+
+            if 'Obj' in resp_json:
+                all_records.extend(resp_json['Obj'])
+
+            total_pages = resp_json.get('TotalPagina', 1)
+            page += 1
+
+        employees_info = {}
+        if req_matricula:
+            try:
+                p_response = requests.post(
+                    app.config['KAIROS_SEARCH_PEOPLE_URL'],
+                    json={"Cracha": int(req_matricula)},
+                    headers=app.config['KAIROS_HEADERS'],
+                    timeout=TIMEOUT
+                )
+                if p_response.status_code == 200:
+                    p_data = p_response.json()
+                    if p_data.get('Sucesso') and p_data.get('Obj'):
+                        person_obj = p_data['Obj'][0]
+                        found_name = person_obj.get('Nome', '')
+                        found_cracha = person_obj.get('Cracha', '')
+                        for r in all_records:
+                            employees_info[str(r.get('Matricula'))] = {
+                                'Nome': found_name,
+                                'Cracha': found_cracha
+                            }
+            except Exception as e:
+                print(f"Erro ao buscar nome da matrícula {req_matricula}: {e}")
+        else:
+            employees_info = fetch_all_employees_map()
+
+        db = get_db_session()
+        try:
+            horarios_db = {
+                h.codigo: (h.descricao, h.hora_inicio_fim_dia or '00:00')
+                for h in db.query(Horario).all()
+            }
+            pessoas_db = db.query(Pessoa.chapa, Pessoa.nome, Pessoa.horario_codigo).all()
+        finally:
+            db.close()
+
+        pessoas_by_chapa = {}
+        pessoas_by_nome = {}
+        for p in pessoas_db:
+            if p.chapa:
+                chapa_str = str(p.chapa).strip()
+                pessoas_by_chapa[chapa_str] = p.horario_codigo
+                pessoas_by_chapa[chapa_str.lstrip('0')] = p.horario_codigo
+                try:
+                    pessoas_by_chapa[str(int(chapa_str))] = p.horario_codigo
+                except ValueError:
+                    pass
+            if p.nome:
+                pessoas_by_nome[p.nome.strip().upper()] = p.horario_codigo
+
+        clock_groups = get_clock_groups(for_records=True)
+        registros_filtrados = []
+
+        for r in all_records:
+            mat = r.get('Matricula')
+            str_mat = str(mat)
+
+            emp_data = employees_info.get(str_mat, {})
+            nome = emp_data.get('Nome', '')
+            display_matricula = emp_data.get('Cracha', mat)
+
+            relogio_id = r.get('RelogioID')
+            local = get_location_by_clock_id(
+                relogio_id,
+                clock_groups=clock_groups,
+                numero_serie_rep=r.get('NumeroSerieRep')
+            )
+
+            if selected_locations is not None:
+                if 'Todos' not in selected_locations and local not in selected_locations:
+                    continue
+
+            horario_cod = None
+            str_display = str(display_matricula).strip() if display_matricula is not None else ''
+            for key_to_try in [str_display, str_display.lstrip('0'), str_mat.strip(), str_mat.strip().lstrip('0')]:
+                if key_to_try and key_to_try in pessoas_by_chapa:
+                    horario_cod = pessoas_by_chapa[key_to_try]
+                    break
+            if not horario_cod and nome:
+                horario_cod = pessoas_by_nome.get(nome.strip().upper())
+
+            if selected_horarios is not None and 'Todos' not in selected_horarios:
+                target_cod = horario_cod if horario_cod else '__SEM_HORARIO__'
+                if target_cod not in selected_horarios and (horario_cod is None or horario_cod not in selected_horarios):
+                    continue
+
+            horario_info = horarios_db.get(horario_cod) if horario_cod else None
+            horario_desc = horario_info[0] if horario_info else ''
+            hora_virada = horario_info[1] if horario_info else '00:00'
+            horario_label = horario_desc if horario_desc else (horario_cod if horario_cod else 'Não associado')
+
+            registros_filtrados.append({
+                'Matricula': display_matricula,
+                'Nome': nome,
+                'Horario': horario_label,
+                'HoraVirada': hora_virada,
+                'Ano': r.get('Ano'),
+                'Mes': r.get('Mes'),
+                'Dia': r.get('Dia'),
+                'Hora': r.get('Hora'),
+                'Minuto': r.get('Minuto'),
+            })
+
+        res = ems.agrupar_espelho_manual(registros_filtrados, d1.date(), d2.date())
+        log_action(f'Consultou Espelho Manual de {start_date} a {end_date}')
+        return jsonify({
+            'data': res['rows'],
+            'num_pares': res['num_pares'],
+            'colunas_batidas': res['colunas_batidas'],
+            'total': len(res['rows']),
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/espelho_manual/export-excel', methods=['POST'])
+@login_required
+@permission_required('espelho_manual')
+def api_espelho_manual_export_excel():
+    import espelho_manual_service as ems
+
+    data = request.json or {}
+    records = data.get('records')
+    if not records:
+        return jsonify({'error': 'Sem dados para exportar'}), 400
+
+    num_pares = data.get('num_pares') or 1
+    output = ems.gerar_excel_espelho_manual(records, num_pares)
+    log_action('Exportou Espelho Manual para Excel')
+    return send_file(
+        output,
+        mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        as_attachment=True,
+        download_name='espelho_manual.xlsx'
+    )
+
+@app.route('/api/espelho_manual/export-pdf', methods=['POST'])
+@login_required
+@permission_required('espelho_manual')
+def api_espelho_manual_export_pdf():
+    import espelho_manual_service as ems
+
+    data = request.json or {}
+    records = data.get('records')
+    if not records:
+        return jsonify({'error': 'Sem dados para exportar'}), 400
+
+    num_pares = data.get('num_pares') or 1
+    periodo = data.get('periodo') or ''
+    emissao = get_local_now().strftime('%d/%m/%Y %H:%M')
+    buffer = ems.gerar_pdf_espelho_manual(records, num_pares, periodo_str=periodo, emissao_str=emissao)
+    log_action('Exportou Espelho Manual para PDF')
+    return send_file(
+        buffer,
+        mimetype='application/pdf',
+        as_attachment=True,
+        download_name='espelho_manual.pdf'
     )
 
 @app.route('/extrato_consignado')
@@ -5241,6 +5523,58 @@ def cadastros_horario_detalhe(code):
             permissions=permissions,
             is_admin=session.get('is_admin')
         )
+    finally:
+        db.close()
+
+@app.route('/cadastros/horarios/<code>/hora_virada', methods=['POST'])
+@login_required
+@permission_required('cadastros')
+def cadastros_horario_atualizar_virada(code):
+    payload = request.get_json(silent=True) if request.is_json else None
+    raw_hora = (payload.get('hora_inicio_fim_dia') if payload else request.form.get('hora_inicio_fim_dia'))
+    hora = str(raw_hora).strip() if raw_hora is not None and str(raw_hora).strip() else '00:00'
+
+    try:
+        parts = hora.split(':')
+        if len(parts) != 2:
+            raise ValueError('Formato inválido')
+        hh, mm = int(parts[0]), int(parts[1])
+        if not (0 <= hh <= 23 and 0 <= mm <= 59):
+            raise ValueError('Hora fora do intervalo')
+        hora = f"{hh:02d}:{mm:02d}"
+    except Exception:
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': 'Informe uma hora válida no formato HH:MM.'}), 400
+        flash('Informe uma hora válida no formato HH:MM.', 'danger')
+        next_url = request.form.get('next')
+        return redirect(next_url or url_for('cadastros_horario_detalhe', code=code))
+
+    db = get_db_session()
+    try:
+        h = db.query(Horario).filter_by(codigo=code).first()
+        if not h:
+            if request.is_json:
+                return jsonify({'sucesso': False, 'mensagem': 'Horário não encontrado.'}), 404
+            flash('Horário não encontrado.', 'danger')
+            return redirect(url_for('cadastros_horarios'))
+
+        h.hora_inicio_fim_dia = hora
+        db.commit()
+        log_action(f'Atualizou hora início/fim de dia do Horário {code} para {hora}')
+
+        if request.is_json:
+            return jsonify({'sucesso': True, 'codigo': h.codigo, 'hora_inicio_fim_dia': h.hora_inicio_fim_dia})
+
+        flash(f'Hora início/fim de dia do horário {code} atualizada para {hora}.', 'success')
+        next_url = request.form.get('next')
+        return redirect(next_url or url_for('cadastros_horario_detalhe', code=code))
+    except Exception as e:
+        db.rollback()
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': f'Erro ao atualizar horário: {str(e)}'}), 500
+        flash(f'Erro ao atualizar horário: {str(e)}', 'danger')
+        next_url = request.form.get('next')
+        return redirect(next_url or url_for('cadastros_horario_detalhe', code=code))
     finally:
         db.close()
 

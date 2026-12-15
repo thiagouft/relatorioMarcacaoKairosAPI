@@ -12,6 +12,14 @@
     {% include 'navbar.html' %}
 
     <div class="container">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        {% for category, message in messages %}
+        <div class="alert alert-{{ category }}">{{ message }}</div>
+        {% endfor %}
+        {% endif %}
+        {% endwith %}
+
         <div class="card" style="margin-bottom: 30px;">
             <div class="card-header" style="border-bottom: 2px solid var(--primary-blue); padding-bottom: 10px;">
                 <h2 style="color: var(--primary-blue); margin: 0;">Detalhes do Horário</h2>
@@ -23,9 +31,21 @@
                 <span style="font-size: 1.2rem; font-weight: bold; color: var(--dark-bg);">{{ horario.codigo }}</span>
             </div>
 
-            <div>
+            <div style="margin-bottom: 20px;">
                 <span style="font-weight: 600; color: var(--text-gray); font-size: 0.95rem; display: block; margin-bottom: 5px;">Descrição</span>
                 <span style="font-size: 1.15rem; color: var(--dark-bg);">{{ horario.descricao }}</span>
+            </div>
+
+            <div style="border-top: 1px solid var(--border-gray); padding-top: 16px;">
+                <div style="background-color: #e0f2fe; border: 1px solid #bae6fd; color: #0c4a6e; padding: 10px 14px; border-radius: 6px; font-size: 0.9rem; margin-bottom: 14px; max-width: 520px;">
+                    Ao alterar este parâmetro, o sistema irá reordenar as marcações com base no novo limite.
+                </div>
+                <form method="POST" action="{{ url_for('cadastros_horario_atualizar_virada', code=horario.codigo) }}" style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <input type="hidden" name="next" value="{{ url_for('cadastros_horario_detalhe', code=horario.codigo) }}">
+                    <label for="hora_inicio_fim_dia" style="font-weight: 600; color: var(--dark-bg); margin: 0;">Hora início/fim de dia :</label>
+                    <input type="time" id="hora_inicio_fim_dia" name="hora_inicio_fim_dia" class="form-control" value="{{ horario.hora_inicio_fim_dia or '00:00' }}" required style="width: 130px;">
+                    <button type="submit" class="btn btn-primary" style="width: auto;">Salvar</button>
+                </form>
             </div>
         </div>
 
