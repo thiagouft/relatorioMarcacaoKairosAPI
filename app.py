@@ -4988,6 +4988,117 @@ def cadastros_pessoa_limpar_ferias(chapa):
         return redirect(next_url)
     return redirect(url_for('cadastros_pessoas'))
 
+@app.route('/cadastros/pessoas/<chapa>/ferias', methods=['POST'])
+@login_required
+@permission_required('cadastros')
+def cadastros_pessoa_salvar_ferias(chapa):
+    payload = request.get_json(silent=True) if request.is_json else None
+    raw_ini = (payload.get('data_inicio_ferias') if payload else request.form.get('data_inicio_ferias'))
+    raw_fim = (payload.get('data_fim_ferias') if payload else request.form.get('data_fim_ferias'))
+    raw_ini = str(raw_ini).strip() if raw_ini is not None else ''
+    raw_fim = str(raw_fim).strip() if raw_fim is not None else ''
+
+    next_url = (request.form.get('next') or '').strip() if not request.is_json else ''
+    def _safe_redirect():
+        if next_url and next_url.startswith('/') and not next_url.startswith('//'):
+            return redirect(next_url)
+        return redirect(url_for('cadastros_pessoa_detalhe', chapa=chapa))
+
+    if not raw_ini or not raw_fim:
+        msg = 'Informe a Data Início e a Data Fim das férias.'
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': msg}), 400
+        flash(msg, 'danger')
+        return _safe_redirect()
+
+    try:
+        dt_ini = datetime.datetime.strptime(raw_ini, '%Y-%m-%d')
+        dt_fim = datetime.datetime.strptime(raw_fim, '%Y-%m-%d')
+        if not (1900 <= dt_ini.year <= 2100 and 1900 <= dt_fim.year <= 2100):
+            raise ValueError('Ano fora do intervalo permitido')
+    except ValueError:
+        msg = 'Formato de data inválido. Utilize datas válidas (DD/MM/AAAA).'
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': msg}), 400
+        flash(msg, 'danger')
+        return _safe_redirect()
+
+    if dt_ini > dt_fim:
+        msg = 'A Data Início das Férias não pode ser maior que a Data Fim das Férias.'
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': msg}), 400
+        flash(msg, 'danger')
+        return _safe_redirect()
+
+    db = get_db_session()
+    try:
+        p = db.query(Pessoa).filter_by(chapa=chapa).first()
+        if not p:
+            if request.is_json:
+                return jsonify({'sucesso': False, 'mensagem': 'Funcionário não encontrado.'}), 404
+            flash('Funcionário não encontrado.', 'danger')
+            return redirect(url_for('cadastros_pessoas'))
+
+        ja_possuia = bool(p.data_inicio_ferias or p.data_fim_ferias)
+        p.data_inicio_ferias = dt_ini
+        p.data_fim_ferias = dt_fim
+        db.commit()
+
+        periodo_br = f"{dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
+        acao_verbo = 'Alterou' if ja_possuia else 'Inseriu'
+        log_action(f'{acao_verbo} manualmente as férias da Pessoa: {p.chapa} ({p.nome}) - {periodo_br}')
+
+        if request.is_json:
+            return jsonify({
+                'sucesso': True,
+                'chapa': p.chapa,
+                'nome': p.nome,
+                'data_inicio_ferias': dt_ini.strftime('%Y-%m-%d'),
+                'data_fim_ferias': dt_fim.strftime('%Y-%m-%d')
+            })
+
+        flash(f'Férias de {p.nome} ({p.chapa}) salvas com sucesso ({periodo_br}).', 'success')
+    except Exception as e:
+        db.rollback()
+        if request.is_json:
+            return jsonify({'sucesso': False, 'mensagem': f'Erro ao salvar férias: {str(e)}'}), 500
+        flash(f'Erro ao salvar férias: {str(e)}', 'danger')
+    finally:
+        db.close()
+
+    return _safe_redirect()
+
+@app.route('/api/cadastros/pessoas/buscar', methods=['GET'])
+@login_required
+@permission_required('cadastros')
+def api_cadastros_pessoas_buscar():
+    q = request.args.get('q', '').strip()
+    if not q:
+        return jsonify({'pessoas': []})
+
+    db = get_db_session()
+    try:
+        pessoas = (
+            db.query(Pessoa)
+            .filter((Pessoa.chapa.like(f"%{q}%")) | (Pessoa.nome.like(f"%{q}%")))
+            .order_by(Pessoa.nome)
+            .limit(15)
+            .all()
+        )
+        resultado = []
+        for p in pessoas:
+            resultado.append({
+                'chapa': p.chapa,
+                'nome': p.nome,
+                'data_inicio_ferias': p.data_inicio_ferias.strftime('%Y-%m-%d') if p.data_inicio_ferias else '',
+                'data_fim_ferias': p.data_fim_ferias.strftime('%Y-%m-%d') if p.data_fim_ferias else '',
+                'data_inicio_ferias_br': p.data_inicio_ferias.strftime('%d/%m/%Y') if p.data_inicio_ferias else '',
+                'data_fim_ferias_br': p.data_fim_ferias.strftime('%d/%m/%Y') if p.data_fim_ferias else '',
+            })
+        return jsonify({'pessoas': resultado})
+    finally:
+        db.close()
+
 def map_excel_columns(df):
     import unicodedata
     import re

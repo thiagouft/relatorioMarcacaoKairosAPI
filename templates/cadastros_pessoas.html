@@ -24,9 +24,10 @@
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
                 <h2 style="color: var(--primary-blue); margin: 0;">Cadastro de Pessoas</h2>
                 <div style="display: flex; flex-direction: column; align-items: flex-end; gap: 6px;">
-                    <div style="display: flex; gap: 10px;">
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                         <a href="{{ url_for('cadastros_importar') }}" class="btn btn-success" style="width: auto;">Importar Efetivo (.xls)</a>
                         <a href="{{ url_for('cadastros_importar_ferias') }}" class="btn btn-primary" style="width: auto; background-color: #17a2b8; border-color: #17a2b8; color: #fff;">Importar Férias (.xlsx)</a>
+                        <button type="button" class="btn btn-primary" style="width: auto;" onclick="openFeriasModal()">Lançar / Alterar Férias</button>
                     </div>
                     <div style="font-size: 0.76rem; color: var(--text-gray, #6c757d); display: flex; gap: 12px; margin-top: 2px;">
                         <span>Efetivo: <strong style="color: #495057;">{% if last_import_pessoas %}{{ last_import_pessoas }}{% else %}Nunca{% endif %}</strong></span>
@@ -438,6 +439,199 @@
     </script>
         </div>
     </div>
+
+    <!-- Modal de Lançamento / Alteração Manual de Férias -->
+    <div id="feriasModal" class="modal" style="display: none;">
+        <div class="modal-content card" style="max-width: 520px;">
+            <span class="close" onclick="closeFeriasModal()"
+                style="color: #aaa; float: right; font-size: 28px; font-weight: bold; cursor: pointer;">&times;</span>
+            <h3 style="margin-top: 0; color: var(--primary-blue);">Lançar / Alterar Férias</h3>
+            <p style="color: var(--text-gray); margin-bottom: 14px; font-size: 0.9rem;">
+                Pesquise o colaborador por Chapa ou Nome para inserir ou atualizar o período de férias.
+            </p>
+
+            <div id="modal-ferias-erro" class="alert alert-danger" style="display: none; margin-bottom: 12px;"></div>
+
+            <div class="form-group" style="position: relative; margin-bottom: 14px;">
+                <label for="ferias_busca_pessoa" style="font-weight: 600;">Colaborador (Chapa ou Nome)</label>
+                <input type="text" id="ferias_busca_pessoa" class="form-control" placeholder="Digite a chapa ou nome do colaborador..." autocomplete="off">
+                <div id="ferias_resultados_busca" style="display: none; position: absolute; left: 0; right: 0; top: 100%; z-index: 1100; background: #fff; border: 1px solid var(--border-gray); border-radius: 6px; max-height: 220px; overflow-y: auto; box-shadow: 0 8px 18px rgba(0,0,0,0.12); margin-top: 4px;"></div>
+            </div>
+
+            <div id="ferias_pessoa_selecionada" style="display: none; background-color: #f8fafc; border: 1px solid var(--border-gray); border-radius: 6px; padding: 10px 12px; margin-bottom: 14px;">
+                <div style="font-weight: 600; color: var(--dark-bg);" id="ferias_pessoa_label"></div>
+                <div style="font-size: 0.85rem; margin-top: 4px;" id="ferias_pessoa_status"></div>
+            </div>
+
+            <form id="feriasModalForm" method="POST" action="" onsubmit="return validarFeriasModal();">
+                <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
+                <input type="hidden" id="modal_ferias_chapa" value="">
+                <div style="display: flex; flex-wrap: wrap; gap: 12px;">
+                    <div class="form-group" style="flex: 1; min-width: 180px;">
+                        <label for="modal_data_inicio_ferias" style="font-weight: 600;">Data Início das Férias</label>
+                        <input type="date" id="modal_data_inicio_ferias" name="data_inicio_ferias" class="form-control" min="2000-01-01" max="2099-12-31" required disabled>
+                    </div>
+                    <div class="form-group" style="flex: 1; min-width: 180px;">
+                        <label for="modal_data_fim_ferias" style="font-weight: 600;">Data Fim das Férias</label>
+                        <input type="date" id="modal_data_fim_ferias" name="data_fim_ferias" class="form-control" min="2000-01-01" max="2099-12-31" required disabled>
+                    </div>
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px;">
+                    <button type="button" class="btn" onclick="closeFeriasModal()" style="width: auto; background-color: var(--border-gray); color: var(--dark-bg);">Cancelar</button>
+                    <button type="submit" id="btn_salvar_ferias_modal" class="btn btn-primary" style="width: auto;" disabled>Salvar Férias</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        let feriasBuscaTimeout = null;
+
+        function resetFeriasModalState() {
+            document.getElementById('ferias_busca_pessoa').value = '';
+            document.getElementById('ferias_resultados_busca').style.display = 'none';
+            document.getElementById('ferias_resultados_busca').innerHTML = '';
+            document.getElementById('ferias_pessoa_selecionada').style.display = 'none';
+            document.getElementById('modal_ferias_chapa').value = '';
+            document.getElementById('feriasModalForm').action = '';
+            document.getElementById('modal_data_inicio_ferias').value = '';
+            document.getElementById('modal_data_fim_ferias').value = '';
+            document.getElementById('modal_data_inicio_ferias').disabled = true;
+            document.getElementById('modal_data_fim_ferias').disabled = true;
+            document.getElementById('btn_salvar_ferias_modal').disabled = true;
+            const erroEl = document.getElementById('modal-ferias-erro');
+            erroEl.style.display = 'none';
+            erroEl.textContent = '';
+        }
+
+        function openFeriasModal() {
+            resetFeriasModalState();
+            document.getElementById('feriasModal').style.display = 'block';
+            setTimeout(() => document.getElementById('ferias_busca_pessoa').focus(), 50);
+        }
+
+        function closeFeriasModal() {
+            document.getElementById('feriasModal').style.display = 'none';
+        }
+
+        function selecionarPessoaFerias(pessoa) {
+            document.getElementById('modal_ferias_chapa').value = pessoa.chapa;
+            document.getElementById('feriasModalForm').action = `/cadastros/pessoas/${encodeURIComponent(pessoa.chapa)}/ferias`;
+            document.getElementById('ferias_busca_pessoa').value = `${pessoa.chapa} - ${pessoa.nome}`;
+            document.getElementById('ferias_resultados_busca').style.display = 'none';
+
+            document.getElementById('ferias_pessoa_label').textContent = `${pessoa.chapa} - ${pessoa.nome}`;
+            const statusEl = document.getElementById('ferias_pessoa_status');
+            if (pessoa.data_inicio_ferias_br || pessoa.data_fim_ferias_br) {
+                statusEl.innerHTML = `<span style="color: #0369A1; font-weight: 600;">Férias atuais: ${pessoa.data_inicio_ferias_br || '-'} a ${pessoa.data_fim_ferias_br || '-'} (será alterado)</span>`;
+            } else {
+                statusEl.innerHTML = `<span style="color: var(--text-gray);">Sem férias cadastradas no momento (nova inclusão)</span>`;
+            }
+            document.getElementById('ferias_pessoa_selecionada').style.display = 'block';
+
+            const iniInput = document.getElementById('modal_data_inicio_ferias');
+            const fimInput = document.getElementById('modal_data_fim_ferias');
+            iniInput.value = pessoa.data_inicio_ferias || '';
+            fimInput.value = pessoa.data_fim_ferias || '';
+            iniInput.disabled = false;
+            fimInput.disabled = false;
+            document.getElementById('btn_salvar_ferias_modal').disabled = false;
+            document.getElementById('modal-ferias-erro').style.display = 'none';
+        }
+
+        document.getElementById('ferias_busca_pessoa').addEventListener('input', function () {
+            const q = this.value.trim();
+            clearTimeout(feriasBuscaTimeout);
+            const resultsBox = document.getElementById('ferias_resultados_busca');
+
+            if (q.length < 2) {
+                resultsBox.style.display = 'none';
+                resultsBox.innerHTML = '';
+                return;
+            }
+
+            feriasBuscaTimeout = setTimeout(async () => {
+                try {
+                    const resp = await fetch(`/api/cadastros/pessoas/buscar?q=${encodeURIComponent(q)}`);
+                    const data = await resp.json();
+                    resultsBox.innerHTML = '';
+
+                    const pessoas = data.pessoas || [];
+                    if (pessoas.length === 0) {
+                        resultsBox.innerHTML = '<div style="padding: 10px 12px; color: var(--text-gray); font-size: 0.88rem;">Nenhum colaborador encontrado.</div>';
+                    } else {
+                        pessoas.forEach(p => {
+                            const item = document.createElement('div');
+                            item.style.padding = '8px 12px';
+                            item.style.cursor = 'pointer';
+                            item.style.borderBottom = '1px solid #f1f5f9';
+                            item.style.fontSize = '0.88rem';
+                            item.onmouseover = () => { item.style.backgroundColor = '#f8fafc'; };
+                            item.onmouseout = () => { item.style.backgroundColor = '#fff'; };
+
+                            const titleDiv = document.createElement('div');
+                            titleDiv.style.fontWeight = '600';
+                            titleDiv.style.color = '#1e293b';
+                            titleDiv.textContent = `${p.chapa} - ${p.nome}`;
+                            item.appendChild(titleDiv);
+
+                            const subDiv = document.createElement('div');
+                            subDiv.style.fontSize = '0.78rem';
+                            subDiv.style.color = (p.data_inicio_ferias_br || p.data_fim_ferias_br) ? '#0369A1' : '#64748b';
+                            subDiv.textContent = (p.data_inicio_ferias_br || p.data_fim_ferias_br)
+                                ? `Férias: ${p.data_inicio_ferias_br || '-'} a ${p.data_fim_ferias_br || '-'}`
+                                : 'Sem férias cadastradas';
+                            item.appendChild(subDiv);
+
+                            item.addEventListener('click', () => selecionarPessoaFerias(p));
+                            resultsBox.appendChild(item);
+                        });
+                    }
+                    resultsBox.style.display = 'block';
+                } catch (err) {
+                    console.error('Erro ao buscar colaboradores:', err);
+                }
+            }, 250);
+        });
+
+        function validarFeriasModal() {
+            const chapa = document.getElementById('modal_ferias_chapa').value;
+            const ini = document.getElementById('modal_data_inicio_ferias').value;
+            const fim = document.getElementById('modal_data_fim_ferias').value;
+            const erroEl = document.getElementById('modal-ferias-erro');
+            erroEl.style.display = 'none';
+            erroEl.textContent = '';
+
+            if (!chapa) {
+                erroEl.textContent = 'Selecione um colaborador na busca antes de salvar.';
+                erroEl.style.display = 'block';
+                return false;
+            }
+            if (!ini || !fim) {
+                erroEl.textContent = 'Informe a Data Início e a Data Fim das férias.';
+                erroEl.style.display = 'block';
+                return false;
+            }
+            if (ini > fim) {
+                erroEl.textContent = 'A Data Início das Férias não pode ser maior que a Data Fim das Férias.';
+                erroEl.style.display = 'block';
+                return false;
+            }
+            return true;
+        }
+
+        window.addEventListener('click', function (event) {
+            const modal = document.getElementById('feriasModal');
+            if (event.target === modal) {
+                closeFeriasModal();
+            }
+            const buscaBox = document.getElementById('ferias_busca_pessoa');
+            const resultsBox = document.getElementById('ferias_resultados_busca');
+            if (resultsBox && event.target !== buscaBox && !resultsBox.contains(event.target)) {
+                resultsBox.style.display = 'none';
+            }
+        });
+    </script>
 
     <footer class="footer">
         <div class="container footer-content">
