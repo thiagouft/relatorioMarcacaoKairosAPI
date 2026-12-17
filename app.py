@@ -1840,14 +1840,9 @@ def api_intersticio():
                     exceeded = True
             else:
                 # Turno B:
-                # Monday to Thursday (weekday index 0 to 3): >= 05:51
-                # Friday, Saturday, Sunday (weekday index 4 to 6): >= 04:51
-                if day_of_week in [0, 1, 2, 3]: # Monday to Thursday
-                    if p_hour > 5 or (p_hour == 5 and p_minute >= 51):
-                        exceeded = True
-                else: # Friday, Saturday, Sunday
-                    if p_hour > 4 or (p_hour == 4 and p_minute >= 51):
-                        exceeded = True
+                # Entrada 16:24 (Seg-Dom) -> 11h antes = 05:24 -> corte com margem de 9 min = >= 05:15
+                if p_hour > 5 or (p_hour == 5 and p_minute >= 15):
+                    exceeded = True
                         
             if exceeded:
                 relogio_id = last_punch.get('RelogioID')
